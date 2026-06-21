@@ -56,6 +56,7 @@ def align(
     B: Union[str, bytes],
     h: Callable,
     return_stats: bool = False,
+    max_cost: int = None,
 ):
     """Standard A* on the grid A x B using a given heuristic h.
 
@@ -63,10 +64,19 @@ def align(
     :param B:   string B.
     :param h:   heuristic function `h(ij) -> int`, where `ij` is a tuple of two integers.
     :param return_stats:    whether to return the statistics of the alignment.
+    :param max_cost:    optional edit-distance budget (banded A*). When set, states
+                whose best-case total cost `g + h` already exceeds `max_cost` are
+                never explored. Because `h` is admissible (a lower bound on the
+                remaining cost), this stays *exact* for any alignment of cost
+                <= max_cost while bounding the work to O(len(A) * max_cost)
+                instead of the O(len(A) * len(B)) Dijkstra blow-up that happens
+                on divergent inputs. If the target is unreachable within the
+                budget, `align` returns None.
 
     :return:    by default, return the dictionary of state distances.
                 if `return_stats` is True, return a  tuple with the dictionary of state distances,
                 distance to target, and number of cells evaluated during traversal.
+                Returns None if `max_cost` is set and the edit distance exceeds it.
     """
     start = (0, 0)  # Start state
     target = (len(A), len(B))  # Target state
@@ -110,9 +120,13 @@ def align(
         for v, edit_cost in next_states_with_cost(u, A, B):  # For all edges u->v
             new_cost_to_next = g[u] + edit_cost  # Try optimal path through u->v
             if v not in g or new_cost_to_next < g[v]:  # If new path is better
-                g[v] = new_cost_to_next  # Update cost to v
                 priority = new_cost_to_next + h(v)  # Compute priority
+                if max_cost is not None and priority > max_cost:
+                    continue  # Banded A*: prune states that blow the edit budget
+                g[v] = new_cost_to_next  # Update cost to v
                 heappush(Q, (priority, v))  # Push v with new priority
+
+    return None  # Queue emptied without reaching target: edit distance > max_cost
 
 
 def main():
@@ -123,8 +137,15 @@ def main():
         k = math.ceil(math.log(len(A), 4))
         h_seed = build_seedh(A, B, k)
 
-        g_seed = align(A, B, h_seed)
-        print_stats(A, B, k, g_seed)
+        # Bound the search to a max divergence so A* cannot degenerate to an
+        # O(len(A) * len(B)) Dijkstra scan on highly divergent inputs. Allow up
+        # to ~50% edits here; tune (or pass None) per use case.
+        max_cost = ceildiv(len(A), 2)
+        g_seed = align(A, B, h_seed, max_cost=max_cost)
+        if g_seed is None:
+            print(f"Sequences diverge by more than the budget ({max_cost} edits).")
+        else:
+            print_stats(A, B, k, g_seed)
 
 
 if __name__ == "__main__":
